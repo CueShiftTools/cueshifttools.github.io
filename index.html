@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>CueShift Offline — live demo</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#101725;color:#edf4ff;font:16px/1.55 system-ui,sans-serif}
+main{max-width:48rem;margin:2rem auto;padding:0 1rem} fieldset{border:1px solid #50617d;border-radius:12px;margin:1rem 0;padding:1rem;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+label{display:block} input{display:block;width:100%;margin-top:.3rem;padding:.55rem;color:#fff;background:#1d2a40;border:1px solid #8299b9;border-radius:6px}
+button{margin:.4rem .4rem .3rem 0;padding:.65rem 1rem;border:0;border-radius:7px;color:#102019;background:#94f3bd;font:inherit;font-weight:700;cursor:pointer} button:disabled{opacity:.45;cursor:default}
+#status{overflow-wrap:anywhere;min-height:2.5rem} small{color:#c0cfe4} @media(max-width:465px){fieldset{grid-template-columns:1fr}}
+</style>
+<main>
+<h1>CueShift Offline</h1>
+<p style="margin:0 0 1rem;padding:.65rem .9rem;border:1px solid #2f4a63;border-radius:10px;background:#16233a;font-size:.95rem">Live demo — this page is the app itself. <a style="color:#94f3bd" href="https://cueshift.gumroad.com/l/cueshift-offline">Packaged download, $1+ on Gumroad</a> &nbsp;·&nbsp; <a style="color:#94f3bd" href="https://dev.to/cueshifttools/a-two-point-fix-for-srt-subtitles-that-drift-by-the-end-2p3c">How the two-point math works</a></p>
+
+<p>Fix subtitles that start in sync and drift by the end. Your file stays in this browser.</p>
+<p>Choose a UTF-8 SRT. Pick one cue near the start and another near the end. For each, enter its current subtitle start and the time that line should start in your video.</p>
+<label>Subtitle file<input id="file" type="file" accept=".srt"></label>
+<fieldset><legend>Timing points</legend>
+<label>Point 1: current start<input id="a" placeholder="00:00:10,000"></label>
+<label>Point 1: correct start<input id="b" placeholder="00:00:12,000"></label>
+<label>Point 2: current start<input id="c" placeholder="00:01:40,000"></label>
+<label>Point 2: correct start<input id="d" placeholder="00:01:45,000"></label>
+</fieldset>
+<button id="sample" type="button">Load sample</button>
+<button id="run" type="button">Retiming preview</button>
+<button id="save" type="button" disabled>Download SRT</button>
+<p id="status" role="status" aria-live="polite"></p>
+<p><small>UTF-8 SubRip with numeric cue IDs, up to 5 MiB. Linear drift and constant shifts only. If the video has cuts or jumps, fix each segment separately. Cues entirely before zero are skipped; cues crossing zero are clipped. Preview the exported file against your video before delivery.</small></p>
+<p><small>License: use this tool on your own or authorized client files, including commercial projects. Do not redistribute or resell the tool file. This does not limit statutory consumer rights.</small></p>
+<p><small>This demo is the same single HTML file sold on <a style="color:#94f3bd" href="https://cueshift.gumroad.com/l/cueshift-offline">Gumroad</a> (packaged with README, license and refund policy). <a style="color:#94f3bd" href="https://github.com/CueShiftTools/cueshifttools.github.io">Page source</a> · <a style="color:#94f3bd" href="https://x.com/CueShiftTools">@CueShiftTools</a></small></p>
+</main>
+<script>
+function ms(s) {
+  const m = /^(\d{2,4}):([0-5]\d):([0-5]\d)[,.](\d{3})$/.exec(s.trim());
+  if (!m) throw Error("Use HH:MM:SS,mmm (example: 00:02:10,500).");
+  return ((+m[1]*60 + +m[2])*60 + +m[3])*1000 + +m[4];
+}
+function stamp(n) {
+  const pad = (v,w=2) => String(v).padStart(w,"0");
+  if (n > 35999999999) throw Error("Output exceeds the supported hour range.");
+  return pad(Math.floor(n/3600000))+":"+pad(Math.floor(n/60000)%60)+":"+pad(Math.floor(n/1000)%60)+","+pad(n%1000,3);
+}
+function retime(raw, anchors) {
+  const [a,b,c,d] = anchors.map(ms);
+  if (c<=a || d<=b) throw Error("Both second timestamps must be later than their first.");
+  const slope=(d-b)/(c-a);
+  const map=x=>Math.round(b+(x-a)*slope);
+  const blocks=raw.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n").trim().split(/\n[ \t]*\n+/);
+  if (!blocks[0]) throw Error("Choose a non-empty .srt file.");
+  if (blocks.length>100000) throw Error("Maximum: 100,000 cues.");
+  let dropped=0, clipped=0;
+  const output=[];
+  for (const [i, block] of blocks.entries()) {
+    const [idx, timing, ...lines] = block.split("\n");
+    const m=/^\s*(\d{2,4}:\d{2}:\d{2}[,.]\d{3})[ \t]+-->[ \t]+(\d{2,4}:\d{2}:\d{2}[,.]\d{3})([ \t].*)?$/.exec(timing||"");
+    if (!/^\d+$/.test(idx.trim())||!m||!lines.some(x=>x.trim())) throw Error("Unsupported or malformed SRT cue #"+(i+1)+".");
+    const x=ms(m[1]), y=ms(m[2]);
+    if (y<=x) throw Error("Non-positive duration in cue #"+(i+1)+".");
+    let start=map(x), end=map(y);
+    if (end<=0) { dropped++; continue; }
+    if (start<0) { start=0; clipped++; }
+    end=Math.max(start+1,end);
+    output.push({start,end,suffix:m[3]||"",lines});
+  }
+  if (!output.length) throw Error("All cues end at or before zero; check your anchors.");
+  const srt=output.map(({start,end,suffix,lines},i)=>
+    [i+1,stamp(start)+" --> "+stamp(end)+suffix,...lines].join("\r\n")).join("\r\n\r\n")+"\r\n";
+  return {srt,cues:output.length,dropped,clipped,first:stamp(output[0].start),last:stamp(output[output.length-1].start)};
+}
+const el=id=>document.getElementById(id);
+const fields=["a","b","c","d"];
+const DEMO="1\n00:00:10,000 --> 00:00:12,000\nOpening line\n\n2\n00:01:40,000 --> 00:01:42,000\n마지막 줄\n";
+let result=null, useDemo=false, version=0, outputName="";
+function clearResult(msg="") {
+  version++; result=null; el("save").disabled=true; el("status").textContent=msg;
+}
+fields.forEach(id=>el(id).addEventListener("input",()=>clearResult()));
+el("file").addEventListener("change",()=>{useDemo=false;clearResult();});
+el("sample").onclick=()=>{
+  el("file").value=""; useDemo=true;
+  ["00:00:10,000","00:00:12,000","00:01:40,000","00:01:45,000"].forEach((v,i)=>el(fields[i]).value=v);
+  clearResult("Sample loaded. Click Retiming preview.");
+};
+el("run").onclick=async()=>{
+  clearResult("Reading subtitle…"); const token=version;
+  try {
+    const f=el("file").files[0];
+    if(!useDemo&&!f) throw Error("Choose an SRT file or load the sample.");
+    if(f && (!/\.srt$/i.test(f.name)||f.size>5*1024*1024)) throw Error("Choose an .srt file up to 5 MiB.");
+    const raw=useDemo?DEMO:new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());
+    if(token!==version) return;
+    result=retime(raw,fields.map(id=>el(id).value));
+    outputName=(f?f.name.replace(/\.srt$/i,""):"sample")+".retimed.srt";
+    el("status").textContent=result.cues+" cues • First start "+result.first+
+      " • Last start "+result.last+" • Skipped "+result.dropped+" • Clipped "+result.clipped;
+    el("save").disabled=false;
+  } catch(e) { if(token===version) clearResult(e.message); }
+};
+el("save").onclick=()=>{
+  if(!result) return;
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([result.srt],{type:"text/plain;charset=utf-8"}));
+  a.download=outputName;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+};
+</script>
+</html>
